@@ -1,6 +1,6 @@
 Package: roundRobinR
 Title: Manipulate and Analyze Round Robin Dyadic Data
-Version: 2.0.0
+Version: 2.0.1
 Authors@R: 
     person(given = "Andrew",
            family = "Knight",
@@ -28,6 +28,7 @@ Depends:
 Imports:
     data.table (>= 1.14.0),
     Matrix,
+    methods,
     nlme (>= 3.1-150),
     stats
 Suggests:

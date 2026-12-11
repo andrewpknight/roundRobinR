@@ -1,3 +1,40 @@
+# roundRobinR 2.0.1
+
+## Faster fitting for large designs
+
+* `cpsrm_run()` (and so `cpsrm()`) has a new argument `sparse`, `TRUE` by
+  default. With `method = "block"` the REML criterion, the Hessian standard
+  errors and the final generalized least squares step now use a sparse
+  Cholesky factorization (`Matrix::Cholesky()`) of the random-effects
+  system, which is mostly zeros when there is one random effect per group.
+  The mathematics is unchanged: estimates and the REML value agree with the
+  dense code to rounding error (checked in the test suite and on a
+  14,262-observation, 5,405-random-effect application, where a model that
+  took about 20 minutes now takes about 5). Set `sparse = FALSE` to use the
+  previous dense code path. `method = "loop"` is unaffected.
+* The `methods` package is now imported (used for the sparse factor).
+* Thanks to Tim Sels for suggesting the sparse factorization.
+
+## `cpsrm()` is now the single entry point
+
+* `cpsrm()` accepts prebuilt dummy columns through new arguments
+  `actor_dummies`, `partner_dummies`, and `group_sizes`. If they are omitted
+  (the default) the dummies are built internally as before. The call is the
+  same either way, and all `cpsrm_run()` options remain available via `...`.
+* Internally built dummies now use reserved column names (`.cpsrm_A*`,
+  `.cpsrm_P*`), so data that already contains columns such as `A1` or `P1`
+  no longer causes an error.
+* Rows with missing values in the outcome, in `fixed_effects` columns, or in
+  `location_id` are dropped after partner sets are defined from all rows. A
+  group member with a missing outcome therefore still counts as a partner of
+  the other members. Previously such rows had to be removed by the user
+  before the call, which silently changed the partner sets (and could leave
+  a group with a single row). `$n_dropped` reports how many rows were dropped.
+* To index the group effect differently from the partner sets (for example,
+  re-indexing teams by membership), pass prebuilt dummies together with the
+  new `group_id`.
+* `cpsrm_run()` is unchanged.
+
 # roundRobinR 2.0.0
 
 ## New: Co-Partner Social Relations Model (`cpsrm()`, `cpsrm_run()`)

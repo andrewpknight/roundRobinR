@@ -2,7 +2,7 @@
 % Please edit documentation in R/cpsrm.R
 \name{cpsrm}
 \alias{cpsrm}
-\title{Fit the Co-Partner Social Relations Model from Raw Long-Format Data}
+\title{Fit the Co-Partner Social Relations Model}
 \usage{
 cpsrm(
   data,
@@ -11,6 +11,9 @@ cpsrm(
   group_id,
   location_id = NULL,
   weight_partners = TRUE,
+  actor_dummies = NULL,
+  partner_dummies = NULL,
+  group_sizes = NULL,
   ...
 )
 }
@@ -27,41 +30,71 @@ person-group observation}
 \item{location_id}{character or \code{NULL}; column name of a
 higher-level clustering variable (e.g. course, site), if any}
 
-\item{weight_partners}{logical; passed to both
-\code{\link{create_cp_dummies}} (how the dummies are built) and
-\code{\link{cpsrm_run}} (how \eqn{\sigma_P^2} is interpreted) — see
-\code{\link{create_cp_dummies}} for details. Default \code{TRUE}}
+\item{weight_partners}{logical; how partner dummies are scaled and how
+\eqn{\sigma_P^2} is interpreted. Applied when dummies are built, and
+passed to \code{\link{cpsrm_run}} either way. See
+\code{\link{create_cp_dummies}}. Default \code{TRUE}}
+
+\item{actor_dummies, partner_dummies}{\code{NULL} (default; dummies are
+built internally) or character vectors of column names in \code{data}
+holding your own prebuilt actor and partner dummies. Supply both or
+neither.}
+
+\item{group_sizes}{\code{NULL} or an integer vector (length
+\code{nrow(data)}) of group sizes. Used only with prebuilt dummies;
+see \code{\link{cpsrm_run}}.}
 
 \item{...}{additional arguments passed through to
-\code{\link{cpsrm_run}} (e.g. \code{zero_rho}, \code{fixed_effects},
-\code{method}, \code{optimizer}, \code{se_method}, \code{start},
-\code{verbose})}
+\code{\link{cpsrm_run}} (e.g. \code{zero_rho}, \code{zero_partner},
+\code{fixed_effects}, \code{method}, \code{optimizer}, \code{se_method},
+\code{start}, \code{verbose})}
 }
 \value{
 an object of class \code{"cpsrm"}; see \code{\link{cpsrm_run}}
-for the full return value. The dummy-construction output from
-\code{\link{create_cp_dummies}} is attached as \code{$dummies} for
-reference (e.g. to inspect \code{$dummies$group_size_table}).
+for the full return value. When the dummies were built internally,
+the output of \code{\link{create_cp_dummies}} is attached as
+\code{$dummies}. The number of observations dropped for missing values
+is attached as \code{$n_dropped}.
 }
 \description{
-\code{cpsrm()} is a friendly, tidyverse-style entry point for the
-Co-Partner SRM. Give it raw long-format data and the names of the
-outcome, actor, and group columns; it builds the actor/partner dummy
-matrices with \code{\link{create_cp_dummies}} and fits the model with
-\code{\link{cpsrm_run}}. Use \code{\link{cpsrm_run}} directly when you
-need to supply your own dummy matrices (e.g. dummies built once and
-reused across several model calls).
+\code{cpsrm()} is the main entry point for the Co-Partner SRM. Give it
+long-format data and the names of the outcome, actor, and group columns;
+it builds the actor/partner dummy matrices (see
+\code{\link{create_cp_dummies}}) and fits the model with
+\code{\link{cpsrm_run}}. Alternatively, supply your own dummy columns via
+\code{actor_dummies} and \code{partner_dummies}; \code{cpsrm()} then uses
+them as given. Either way, the call looks the same and every
+\code{\link{cpsrm_run}} option is available through \code{...}.
+}
+\details{
+\strong{Missing values.} Rows with a missing value in \code{dv}, in any
+\code{fixed_effects} column, or in \code{location_id} are dropped before
+fitting. Partner sets are defined from \emph{all} rows of \code{data}
+first, so a group member with a missing outcome still counts as a partner
+of the other members; he or she is simply not an observation. (Filtering
+rows yourself before calling \code{cpsrm()} would instead remove that
+person from the others' partner sets.) Missing values in \code{actor_id}
+or \code{group_id} are an error.
+
+\strong{Your own columns are never touched.} Internally generated dummy
+columns use reserved names, so \code{data} may contain columns called
+\code{A1}, \code{P1}, etc.
+
+\strong{Groups that differ from the partner sets.} \code{group_id} defines
+both who the co-partners are and the team (group) random effect. To
+index the group effect differently from the partner sets (for example,
+re-indexing teams by their membership), build the dummies once with
+\code{\link{create_cp_dummies}} from the original groups, add them to
+\code{data}, and pass their column names via \code{actor_dummies} and
+\code{partner_dummies} while setting \code{group_id} to the new index.
 }
 \examples{
 \donttest{
 # cpsrm() expects one row per PERSON per GROUP, with every other group
 # member treated as a simultaneous co-partner (e.g. one row per player
-# per team, as in three-person golf teams). sampleDyadData is a
-# round-robin/directed-dyad dataset (multiple rows per actor per group,
-# one per rated partner) and is NOT the right shape for this function --
-# see create_dummies()/srm_run() for that design instead. This example
-# simulates a small, correctly-shaped dataset: 30 three-person teams
-# drawn from a pool of 90 players.
+# per team, as in three-person golf teams). This example simulates a small,
+# correctly-shaped dataset: 30 three-person teams drawn from a pool of 90
+# players.
 set.seed(1)
 team_dat <- do.call(rbind, lapply(1:30, function(g) {
   data.frame(player = sample(1:90, 3), team = g)
@@ -82,7 +115,6 @@ print(fit)
 }
 }
 \seealso{
-\code{\link{cpsrm_run}} for the full-control interface,
-\code{\link{create_cp_dummies}} for the dummy-matrix construction this
-wrapper calls internally
+\code{\link{cpsrm_run}}, the lower-level fitting function;
+\code{\link{create_cp_dummies}}
 }

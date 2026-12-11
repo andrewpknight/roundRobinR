@@ -29,6 +29,7 @@ cpsrm_run(
   se_method = c("hessian", "none"),
   rho_boundary = 0.99,
   optimizer = c("Nelder-Mead", "L-BFGS-B"),
+  sparse = TRUE,
   verbose = FALSE,
   verbose_every = 50L
 )
@@ -91,6 +92,15 @@ predictor column names. Default \code{NULL}}
 
 \item{optimizer}{character; \code{"Nelder-Mead"} (default) or
 \code{"L-BFGS-B"}}
+
+\item{sparse}{logical; if \code{TRUE} (and \code{method = "block"}), the
+REML criterion is evaluated with a sparse Cholesky factorization
+(\code{Matrix::Cholesky()}) of the random-effects system instead of a
+dense one. The mathematics is identical, so estimates and the REML
+value agree with the dense path up to numerical rounding; it is much
+faster when the design has one random effect per group (for example
+5,405 x 5,405 in the PGA data). Default \code{TRUE}; use \code{FALSE}
+to reproduce results from earlier versions with the dense code path}
 
 \item{verbose}{logical; print progress. Default \code{FALSE}}
 

@@ -106,6 +106,14 @@
 #' @param rho_boundary numeric; boundary warning threshold. Default \code{0.99}
 #' @param optimizer character; \code{"Nelder-Mead"} (default) or
 #'   \code{"L-BFGS-B"}
+#' @param sparse logical; if \code{TRUE} (and \code{method = "block"}), the
+#'   REML criterion is evaluated with a sparse Cholesky factorization
+#'   (\code{Matrix::Cholesky()}) of the random-effects system instead of a
+#'   dense one. The mathematics is identical, so estimates and the REML
+#'   value agree with the dense path up to numerical rounding; it is much
+#'   faster when the design has one random effect per group (for example
+#'   5,405 x 5,405 in the PGA data). Default \code{TRUE}; use \code{FALSE}
+#'   to reproduce results from earlier versions with the dense code path
 #' @param verbose logical; print progress. Default \code{FALSE}
 #' @param verbose_every integer; print every N evaluations. Default \code{50}
 #'
@@ -142,6 +150,7 @@ cpsrm_run <- function(dv,
                       se_method       = c("hessian", "none"),
                       rho_boundary    = 0.99,
                       optimizer       = c("Nelder-Mead", "L-BFGS-B"),
+                      sparse          = TRUE,
                       verbose         = FALSE,
                       verbose_every   = 50L) {
 
@@ -150,6 +159,12 @@ cpsrm_run <- function(dv,
   optimizer   <- match.arg(optimizer)
   method      <- match.arg(method)
   use_loc     <- !is.null(location_id)
+  if (method != "block") {
+    if (!missing(sparse) && isTRUE(sparse))
+      warning("sparse = TRUE applies only to method = 'block'; ignoring it for method = 'loop'.")
+    sparse <- FALSE
+  }
+  sparse <- isTRUE(sparse)
 
   if (zero_location && !use_loc) {
     warning("zero_location = TRUE has no effect when location_id is not specified.")
@@ -248,9 +263,13 @@ cpsrm_run <- function(dv,
     Z_mat <- do.call(cbind, Z_blocks)
     q <- ncol(Z_mat)
     if (verbose) cat(sprintf("Pre-computing ZtZ (%d x %d)...\n", q, q))
-    ZtZ_ds  <- crossprod(Z_mat)
+    if (!sparse) ZtZ_ds <- crossprod(Z_mat)
     Zty     <- as.numeric(crossprod(Z_mat, y))
     ZtX_pre <- crossprod(Z_mat, X)
+    if (sparse) {
+      Z_sp   <- Matrix::Matrix(Z_mat, sparse = TRUE)
+      ZtZ_sp <- Matrix::forceSymmetric(Matrix::crossprod(Z_sp))
+    }
   }
 
   # 3b. Loop pre-computation
@@ -338,6 +357,64 @@ cpsrm_run <- function(dv,
     print_progress(par, val); val
   }
 
+  # Sparse system matrix M = Z'Z/se2 + D^-1 and log|D| (shared by the sparse likelihood and the final GLS)
+  build_M_sparse <- function(sA, sP, sAP, sg, sl, se2) {
+    dvec <- numeric(q); log_det_D <- 0; ap_off <- NULL
+    if (zero_actor && zero_partner) {
+    } else if (zero_actor)  { dvec[b_idx] <- dvec[b_idx] + 1/sP^2; log_det_D <- log_det_D + p*log(sP^2)
+    } else if (zero_partner){ dvec[a_idx] <- dvec[a_idx] + 1/sA^2; log_det_D <- log_det_D + p*log(sA^2)
+    } else if (zero_rho)    { dvec[a_idx] <- dvec[a_idx] + 1/sA^2; dvec[b_idx] <- dvec[b_idx] + 1/sP^2
+                               log_det_D <- log_det_D + p*log(sA^2) + p*log(sP^2)
+    } else {
+      det_tau <- sA^2*sP^2 - sAP^2; if (det_tau < 1e-12) return(NULL)
+      dvec[a_idx] <- dvec[a_idx] + sP^2/det_tau; dvec[b_idx] <- dvec[b_idx] + sA^2/det_tau
+      ap_off <- -sAP/det_tau
+      log_det_D <- log_det_D + p*log(det_tau)
+    }
+    if (!zero_group) { dvec[g_idx] <- dvec[g_idx] + 1/sg^2; log_det_D <- log_det_D + n_groups*log(sg^2) }
+    if (use_loc_re)  { dvec[l_idx] <- dvec[l_idx] + 1/sl^2; log_det_D <- log_det_D + n_locs*log(sl^2) }
+    M <- ZtZ_sp/se2 + Matrix::Diagonal(x = dvec)
+    if (!is.null(ap_off))
+      M <- M + Matrix::sparseMatrix(i = c(a_idx, b_idx), j = c(b_idx, a_idx),
+                                    x = rep(ap_off, 2L*p), dims = c(q, q))
+    list(M = M, log_det_D = log_det_D)
+  }
+  # log|M| from a sparse Cholesky factor (NA if the factor is unusable)
+  sparse_logdet <- function(ch) {
+    Lt <- methods::as(methods::as(ch, "CsparseMatrix"), "TsparseMatrix")
+    dL <- Lt@x[Lt@i == Lt@j]
+    if (length(dL) != q) return(NA_real_)
+    2*sum(log(dL))
+  }
+
+  # Block likelihood, sparse Cholesky version (same criterion as the dense one)
+  reml_negloglik_block_sparse <- function(theta) {
+    .call_count <<- .call_count + 1L
+    par <- unpack_theta(theta)
+    sA <- par$sA; sP <- par$sP; sAP <- par$sAP; sg <- par$sg; sl <- par$sl; se <- par$se; se2 <- se^2
+    bm <- build_M_sparse(sA, sP, sAP, sg, sl, se2); if (is.null(bm)) return(1e10)
+    log_det_D <- bm$log_det_D
+    ch <- tryCatch(Matrix::Cholesky(Matrix::forceSymmetric(bm$M), perm = TRUE, LDL = FALSE),
+                   error = function(e) NULL)
+    if (is.null(ch)) return(1e10)
+    log_det_M <- sparse_logdet(ch)
+    if (!is.finite(log_det_M)) return(1e10)
+    log_det_V <- log_det_M + log_det_D + n*log(se2)
+    rhs_all <- cbind(Zty, ZtX_pre)/se2
+    sol_all <- as.matrix(Matrix::solve(ch, rhs_all, system = "A"))
+    Viy <- y/se2 - as.numeric(Z_sp %*% sol_all[, 1])/se2
+    ViX <- X/se2 - as.matrix(Z_sp %*% sol_all[, -1, drop = FALSE])/se2
+    XtViX <- crossprod(X, ViX); XtViy <- crossprod(X, Viy)
+    beta  <- tryCatch(as.numeric(solve(XtViX, XtViy)), error = function(e) NULL); if (is.null(beta)) return(1e10)
+    log_det_XtViX <- as.numeric(determinant(XtViX, logarithm = TRUE)$modulus); if (!is.finite(log_det_XtViX)) return(1e10)
+    r <- y - as.numeric(X %*% beta)
+    Ztr   <- as.numeric(Matrix::crossprod(Z_sp, r))
+    sol_r <- as.numeric(Matrix::solve(ch, Ztr/se2, system = "A"))
+    Vir   <- r/se2 - as.numeric(Z_sp %*% sol_r)/se2; quad <- as.numeric(crossprod(r, Vir))
+    val <- 0.5*((n-p_fixed)*log(2*pi) + log_det_V + log_det_XtViX + quad)
+    print_progress(par, val); val
+  }
+
   # Loop likelihood
   reml_negloglik_loop <- function(theta) {
     .call_count <<- .call_count + 1L
@@ -361,7 +438,9 @@ cpsrm_run <- function(dv,
     print_progress(par, val); val
   }
 
-  reml_negloglik <- if (method == "block") reml_negloglik_block else reml_negloglik_loop
+  reml_negloglik <- if (method == "block") {
+    if (sparse) reml_negloglik_block_sparse else reml_negloglik_block
+  } else reml_negloglik_loop
 
   # 6. Starting values
   sd_y <- stats::sd(y, na.rm = TRUE)
@@ -422,7 +501,16 @@ cpsrm_run <- function(dv,
   rho_boundary_hit <- !zero_rho && !zero_actor && abs(rho_hat) >= rho_boundary
 
   # 9. GLS at final parameters
-  if (method == "block") {
+  if (method == "block" && sparse) {
+    se2_h <- se_hat^2
+    bm_h <- build_M_sparse(sA_hat, sP_hat, sAP_hat, sg_hat, if (use_loc_re) sl_hat else 0, se2_h)
+    ch_h <- Matrix::Cholesky(Matrix::forceSymmetric(bm_h$M), perm = TRUE, LDL = FALSE)
+    sol_y <- as.numeric(Matrix::solve(ch_h, Zty/se2_h, system = "A"))
+    Viy_h <- y/se2_h - as.numeric(Z_sp %*% sol_y)/se2_h
+    sol_X <- as.matrix(Matrix::solve(ch_h, ZtX_pre/se2_h, system = "A"))
+    ViX_h <- X/se2_h - as.matrix(Z_sp %*% sol_X)/se2_h
+    XtViX_h <- crossprod(X,ViX_h); XtViy_h <- crossprod(X,Viy_h)
+  } else if (method == "block") {
     se2_h <- se_hat^2; M_h <- ZtZ_ds/se2_h
     if (zero_actor && zero_partner) {
     } else if (zero_actor)  { diag(M_h)[b_idx] <- diag(M_h)[b_idx]+1/var_P
